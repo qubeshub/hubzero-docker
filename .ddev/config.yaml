@@ -12,9 +12,10 @@ database:
 hooks:
     post-start:
         - exec: sudo /etc/init.d/hubzero-solr start
+        - exec: sudo /usr/local/bin/mailgateway-start.sh "$DDEV_HOSTNAME" "$(id -un)" "/var/www/html/$DDEV_DOCROOT"
 upload_dirs:
     - app/site
-    - ../data/example
+    - ../mnt/example
 use_dns_when_possible: true
 composer_version: "2"
 web_environment: []

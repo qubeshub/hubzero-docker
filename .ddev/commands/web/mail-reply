@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+
+## Description: Reply to a message captured in Mailpit, sending the reply through exim (and so the hub mail gateway)
+## Usage: mail-reply [flags] [message-id|latest] reply text...
+## Flags: [{"Name":"from","Shorthand":"f","Type":"string","Usage":"From address for the reply (default: the original recipient)"},{"Name":"dry-run","Shorthand":"n","Type":"bool","NoOptDefVal":"true","Usage":"Print the reply instead of sending it"}]
+## Example: ddev mail-reply latest "Thanks, this is a reply by email"\nddev mail-reply -f someone@example.com 7Kd3x9 "Reply text"\nddev mail-reply -n latest "Show me the reply first"
+
+set -euo pipefail
+
+FROM=""
+DRYRUN=""
+ARGS=()
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-f|--from) FROM="$2"; shift 2 ;;
+		--from=*) FROM="${1#*=}"; shift ;;
+		-n|--dry-run|--dry-run=true) DRYRUN=1; shift ;;
+		--dry-run=false) shift ;;
+		*) ARGS+=("$1"); shift ;;
+	esac
+done
+
+# DDEV does not preserve quoting, so a quoted reply arrives as several words.
+# The first word is the message ID if it is "latest" or looks like a Mailpit ID
+# (and more words follow); everything else is the reply text.
+if [ ${#ARGS[@]} -eq 0 ]; then
+	echo 'Usage: ddev mail-reply [-f from@address] [-n] [message-id|latest] reply text...' >&2
+	exit 1
+fi
+ID="latest"
+if [ ${#ARGS[@]} -ge 2 ] && [[ "${ARGS[0]}" == "latest" || "${ARGS[0]}" =~ ^[A-Za-z0-9]{20,}$ ]]; then
+	ID="${ARGS[0]}"
+	ARGS=("${ARGS[@]:1}")
+fi
+TEXT="${ARGS[*]}"
+
+MAIL_REPLY_ID="$ID" MAIL_REPLY_TEXT="$TEXT" MAIL_REPLY_FROM="$FROM" MAIL_REPLY_DRYRUN="$DRYRUN" python3 - <<'PYEOF'
+import email.utils
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from email.message import EmailMessage
+
+msg_id = os.environ["MAIL_REPLY_ID"]
+reply_text = os.environ["MAIL_REPLY_TEXT"]
+
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8025/api/v1/message/" + msg_id) as r:
+        orig = json.load(r)
+except Exception as e:
+    sys.exit("Could not fetch message '%s' from Mailpit: %s" % (msg_id, e))
+
+def addr(a):
+    return a.get("Address", "") if a else ""
+
+reply_to = [addr(a) for a in (orig.get("ReplyTo") or []) if addr(a)]
+
+# Mailpit can't parse a Reply-To whose display name contains an unquoted "@"
+# (e.g. "Reply @ sitename <hgm-...>"), so also look in the raw header.
+if not reply_to:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8025/api/v1/message/%s/headers" % orig["ID"]) as r:
+            raw = " ".join(json.load(r).get("Reply-To") or [])
+        m = re.search(r"(?:hgm|htc)-[0-9a-fA-F]+@[^\s>,]+", raw) or re.search(r"[^\s<>,\"]+@[^\s<>,\"]+", raw)
+        if m:
+            reply_to = [m.group(0)]
+    except Exception:
+        pass
+
+to = reply_to[0] if reply_to else addr(orig.get("From"))
+from_addr = os.environ["MAIL_REPLY_FROM"] or (addr((orig.get("To") or [{}])[0]) or "tester@example.com")
+
+if not re.match(r"^(hgm|htc)-[0-9a-f]+@", to):
+    print("Warning: reply goes to %s, which is not a hgm-/htc- gateway address." % to, file=sys.stderr)
+    print("         Is 'Enable incoming user discussion comments via email' on (Groups > Options > Email)?", file=sys.stderr)
+
+original = orig.get("Text") or re.sub(r"<[^>]+>", "", orig.get("HTML") or "")
+quoted = "\n".join("> " + line if line else ">" for line in original.splitlines())
+from_name = (orig.get("From") or {}).get("Name") or addr(orig.get("From"))
+
+subject = orig.get("Subject") or ""
+if not subject.lower().startswith("re:"):
+    subject = "Re: " + subject
+
+m = EmailMessage()
+m["From"] = from_addr
+m["To"] = to
+m["Subject"] = subject
+m["Date"] = email.utils.formatdate(localtime=True)
+m["Message-ID"] = email.utils.make_msgid()
+if orig.get("MessageID"):
+    m["In-Reply-To"] = "<%s>" % orig["MessageID"]
+    m["References"] = "<%s>" % orig["MessageID"]
+m.set_content("%s\n\nOn %s, %s wrote:\n%s\n" % (reply_text, orig.get("Date", ""), from_name, quoted))
+
+if os.environ["MAIL_REPLY_DRYRUN"]:
+    print(m.as_string())
+    sys.exit(0)
+
+p = subprocess.run(["/usr/sbin/sendmail", "-oi", "-f", from_addr, to], input=m.as_bytes(), capture_output=True)
+if p.returncode:
+    sys.exit("sendmail failed (%d): %s" % (p.returncode, p.stderr.decode(errors="replace")))
+
+print("Sent reply from %s to %s" % (from_addr, to))
+print("Check: ddev exec sudo tail /var/log/exim4/mainlog /var/log/exim4/hub-processed-mail.log, then Mailpit (ddev mailpit).")
+PYEOF

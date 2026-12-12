@@ -3,3 +3,8 @@ public/
 .ddev/traefik/
 app/logs/*.log
 data/
+mnt/*
+!mnt/example/
+mnt/example/*
+!mnt/example/.gitkeep
+.ddev/mailgateway/

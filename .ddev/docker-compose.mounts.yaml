@@ -1,4 +1,4 @@
 services:
   web:
     volumes:
-    - "../data/example:/srv/example"
+    - "../mnt/example:/srv/example"

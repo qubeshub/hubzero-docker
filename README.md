@@ -251,13 +251,16 @@ The following lists the additional configuration settings with their explanation
 - `.ddev/config.yaml`
   - `docroot: public`
   - `webserver_type: nginx-fpm`
-  - `upload_dirs`: `app/site` and `../data/example` (So Mutagen doesn't sync these files - they will instead be mounted in Docker images). Note that the paths are relative to `docroot`.
-  - `hooks`: Launch Solr
+  - `upload_dirs`: `app/site` and `../mnt/example` (So Mutagen doesn't sync these files - they will instead be mounted in Docker images). Note that the paths are relative to `docroot`.
+  - `hooks`: Launch Solr, and configure/start the mail gateway (`mailgateway-start.sh`)
   - `web_extra_exposed_ports`: Access to Solr Admin at http://{project name}.ddev.site:8445
 - `nginx_full/nginx-site.conf`: Redirect /administrator and /api to /index.php. Also turns off fastcgi buffering to avoid excessive PHP warnings.
 - `mysql/sql-mode.cnf`: Make sure mysql strict mode isn't set so migrations can run (presumably can be removed after migration to reinstate strict mode)
-- `web-build/Dockerfile`: Install hubzero-solr package
-- `docker-compose.mounts.yaml`: Mount `data/example` directory to `/srv/example` inside the container. This is used for project files and will ensure persistence across ddev status updates (such as `ddev restart`, `ddev stop`, and even `ddev destroy`).
+- `web-build/Dockerfile`: Install hubzero-solr package, and exim4, spamc and the Python 3 libraries the mail gateway needs
+- `web-build/mailgateway-start.sh`: Run on every `ddev start`; writes `/etc/hubzero.conf`, `/etc/hubmail_gw.conf` and the exim4 configuration, then starts exim (see [Email gateway](#email-gateway))
+- `commands/web/mail-reply`: `ddev mail-reply` command for testing email replies
+- `docker-compose.mounts.yaml`: Mount `mnt/example` directory to `/srv/example` inside the container. This is used for project files and will ensure persistence across ddev status updates (such as `ddev restart`, `ddev stop`, and even `ddev destroy`).
+- `docker-compose.mailgateway.yaml`: Mount `./mnt/mailgateway` at `/usr/lib/hubzero/bin/mailproc` and publish exim's SMTP port at `127.0.0.1:2525`
 
 ## PHP Debugging
 
@@ -280,6 +283,72 @@ ddev_logs() {
   '
 }
 ```
+
+## Email gateway
+
+The HubZero mail gateway lets people reply to hub emails: a reply to a group forum notification is posted to the forum thread, and a reply to a support ticket email is added as a ticket comment. Hub emails carry a `Reply-To` address with an encrypted token, such as `hgm-<token>@qubeshub.ddev.site` (forum) or `htc-<token>@...` (tickets). exim4 receives mail for those addresses and pipes it to the gateway's Python scripts, which write to the database.
+
+In production this is the `hubzero-mailgateway` package, which needs Python 2 and Debian 8. The DDEV web container is Debian 13, so it uses a Python 3 port of the scripts from the `python3` branch of [qubeshub/hubzero-mailgateway](https://github.com/qubeshub/hubzero-mailgateway) instead.
+
+All mail stays local. The hub's own emails and the gateway's notification emails go to DDEV's Mailpit (`ddev mailpit`), not to real inboxes.
+
+```
+CMS email ------------------------------------------> Mailpit
+reply (ddev mail-reply, or a mail client via :2525) -> exim -> gateway script -> database
+                                                                      \-> notification emails -> exim -> Mailpit
+```
+
+### Setup
+
+1. Clone the gateway into the `mnt` subdirectory of the project directory:
+
+   ```bash
+   git clone -b python3 https://github.com/qubeshub/hubzero-mailgateway.git ./mnt/mailgateway
+   ddev restart
+   ```
+
+   `ddev start` prints `mailgateway: exim4 accepting mail for ...` once it is running. The scripts are mounted into the container, so edits to `./mnt/mailgateway/*.py` take effect immediately; edits to `./mnt/mailgateway/exim4` take effect on the next `ddev restart`.
+
+2. In the [administrator interface](#admin-credentials):
+   - Components -> Groups -> Options -> Email: set **Enable incoming user discussion comments via email** to Yes. Without this, forum emails use a `noreply@` reply-to address instead of an `hgm-` one. ("Allow forum digest?" on the same tab is only needed for digest emails.)
+   - Make sure the `plg_groups_memberoptions` plugin is enabled.
+   - Leave Global configuration -> Server -> Mailer set to "PHP mail". DDEV already sends PHP mail to Mailpit.
+
+3. As a group member, turn on email notifications for the group forum. This sets the member option `receive-forum-email`.
+
+The token encryption key is generated on the first start and kept in `.ddev/mailgateway/keys` (not committed), so reply addresses in older emails keep working after restarts. Delete that file to generate a new key.
+
+### Testing a reply
+
+Post to a group forum, then reply to the notification email that appears in Mailpit:
+
+```bash
+ddev mail-reply latest "This is my reply"           # reply to the newest Mailpit message
+ddev mail-reply <mailpit-id> "This is my reply"     # or to a specific one (the ID is in the Mailpit URL)
+ddev mail-reply -n latest "Show me first"           # print the reply without sending it
+ddev mail-reply -f someone@example.com latest "Hi"  # reply as a different address
+```
+
+The reply quotes the original email, including the `~!~!~!~!~!~!~!~!~!~!` delimiter the gateway uses to cut off quoted text.
+
+**Replying from a real mail client (e.g. Apple Mail).** exim's SMTP port is published at `127.0.0.1:2525`, and it only accepts mail for the hub's own addresses.
+1. In Apple Mail, add an outgoing (SMTP) server: host `127.0.0.1`, port `2525`, no TLS/SSL, authentication None.
+2. In Mailpit, download the message (`.eml`) and open it in Apple Mail.
+3. Reply, and choose that SMTP server as the outgoing account.
+
+This is the way to test how a particular mail client formats replies.
+
+### Logs and troubleshooting
+
+```bash
+ddev exec sudo tail -f /var/log/exim4/mainlog                    # what exim received and where it went
+ddev exec sudo tail -f /var/log/exim4/hub-processed-mail.log     # what the gateway scripts did
+ddev exec sudo exim4 -bt hgm-0102abcd@qubeshub.ddev.site         # which router/transport an address uses
+```
+
+- If the gateway script fails, exim bounces the reply back to the sender (it shows up in Mailpit as "Mail delivery failed"), and the exception is in `hub-processed-mail.log`.
+- An identical reply sent twice is dropped as an "Email loop detected"; change the text to test again.
+- There is no SpamAssassin daemon or ClamAV in the container: `spamc` passes mail through unchanged, and attachment virus scans are skipped.
 
 ## Solr Search
 
