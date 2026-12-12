@@ -260,7 +260,7 @@ The following lists the additional configuration settings with their explanation
 - `web-build/mailgateway-start.sh`: Run on every `ddev start`; writes `/etc/hubzero.conf`, `/etc/hubmail_gw.conf` and the exim4 configuration, then starts exim (see [Email gateway](#email-gateway))
 - `commands/web/mail-reply`: `ddev mail-reply` command for testing email replies
 - `docker-compose.mounts.yaml`: Mount `mnt/example` directory to `/srv/example` inside the container. This is used for project files and will ensure persistence across ddev status updates (such as `ddev restart`, `ddev stop`, and even `ddev destroy`).
-- `docker-compose.mailgateway.yaml`: Mount `./mnt/mailgateway` at `/usr/lib/hubzero/bin/mailproc` and publish exim's SMTP port at `127.0.0.1:2525`
+- `docker-compose.mailgateway.yaml`: Mount `./mnt/mailgateway` at `/usr/lib/hubzero/bin/mailproc` and publish exim's SMTP port at `127.0.0.1:2525` (or `MAILGATEWAY_SMTP_PORT` from `.ddev/.env.local`)
 
 ## PHP Debugging
 
@@ -335,6 +335,15 @@ The reply quotes the original email, including the `~!~!~!~!~!~!~!~!~!~!` delimi
 1. In Apple Mail, add an outgoing (SMTP) server: host `127.0.0.1`, port `2525`, no TLS/SSL, authentication None.
 2. In Mailpit, download the message (`.eml`) and open it in Apple Mail.
 3. Reply, and choose that SMTP server as the outgoing account.
+
+**Running two projects at once.** Only one project can use host port 2525. If another DDEV project with the gateway (e.g. a second checkout of this repo) is already running, `ddev start` fails with `Bind for 127.0.0.1:2525 failed: port is already allocated`. Give one of them a different port in its `.ddev/.env.local`, which is not committed:
+
+```bash
+ddev dotenv set .ddev/.env.local --mailgateway-smtp-port=2526
+ddev restart
+```
+
+The `mailgateway:` line that `ddev start` prints shows the port in use. Use it in place of 2525 in your mail client.
 
 This is the way to test how a particular mail client formats replies.
 

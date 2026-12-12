@@ -4,7 +4,7 @@
 # from qubeshub/hubzero-mailgateway) inside the DDEV web container.
 #
 # Runs as root from the post-start hook in .ddev/config.yaml:
-#   sudo /usr/local/bin/mailgateway-start.sh <ddev hostname(s)> <ddev user> <docroot>
+#   sudo /usr/local/bin/mailgateway-start.sh <ddev hostname(s)> <ddev user> <docroot> [host smtp port]
 #
 # Mail flow:
 #   hgm-/htc- replies -> exim :25 -> pipe -> /usr/lib/hubzero/bin/mailproc/*.py
@@ -15,6 +15,7 @@ set -euo pipefail
 HOSTNAMES="${1:?ddev hostname required}"   # comma separated if additional_hostnames are set
 WEBUSER="${2:?ddev user required}"
 DOCROOT="${3:?docroot required}"
+HOST_SMTP_PORT="${4:-2525}"   # host side of the port published by docker-compose.mailgateway.yaml
 
 PRIMARY_HOST="${HOSTNAMES%%,*}"
 SITENAME="${PRIMARY_HOST%%.*}"
@@ -154,4 +155,4 @@ if ! /etc/init.d/exim4 start >/dev/null 2>&1 || ! pidof exim4 >/dev/null 2>&1; t
 	/usr/sbin/exim4 -bd -q30m
 fi
 
-echo "mailgateway: exim4 accepting mail for ${HOSTNAMES//,/, } (SMTP: web:25, host: 127.0.0.1:2525); outgoing -> Mailpit"
+echo "mailgateway: exim4 accepting mail for ${HOSTNAMES//,/, } (SMTP: web:25, host: 127.0.0.1:$HOST_SMTP_PORT); outgoing -> Mailpit"

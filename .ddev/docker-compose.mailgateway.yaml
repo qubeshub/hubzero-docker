@@ -1,9 +1,12 @@
 # HubZero mail gateway: mount the Python 3 gateway scripts (qubeshub/hubzero-mailgateway,
 # branch python3, cloned into ./mnt/mailgateway) and publish exim's SMTP port on the host so a
 # desktop mail client (e.g. Apple Mail) can send replies to hgm-/htc- addresses.
+# The host port defaults to 2525. To run a second DDEV project with the gateway at the same
+# time, give it another port in its .ddev/.env.local (not committed), e.g.
+#   ddev dotenv set .ddev/.env.local --mailgateway-smtp-port=2526
 services:
   web:
     ports:
-      - "127.0.0.1:2525:25"
+      - "127.0.0.1:${MAILGATEWAY_SMTP_PORT:-2525}:25"
     volumes:
       - "../mnt/mailgateway:/usr/lib/hubzero/bin/mailproc"
